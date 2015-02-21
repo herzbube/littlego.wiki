@@ -1,5 +1,5 @@
-Architecte guidelines
----------------------
+Architecture guidelines
+-----------------------
 - I would like to separate Game Center communication from the rest of the application as much as possible, similar to how I did it with `GtpClient`
 - Let's create two new folders
   - src/gamecenter
