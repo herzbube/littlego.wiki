@@ -197,3 +197,173 @@ Open questions
   - When do players get removed from the player DB? Do we want to keep a record of past games?
   - Can the player database grow too large to be stored in a .plist?
 - Memory management: Do we need to retain Game Center objects? Where?
+
+
+Thoughts added April 29 2015
+----------------------------
+
+#### Game Center authentication
+
+In response to the section "Identified problems" further up, I have thought a bit more about the process of Game Center authentication.
+
+- Initiating the authentication process as early as possible, even before `SetupApplicationCommand` is executed, is OK.
+- When Game Center invokes our authentication handler, we can store the authentication result somewhere (e.g. in `GameCenterModel`) where it will be picked up by "someone" when `SetupApplicationCommand` has finished executing.
+- Two of the outcomes are final (user is authenticated, user is not authenticated) and need no other handling than setting the appropriate state, e.g. in `GameCenterModel`.
+- The third outcome is when Game Center passes a view controller for logging in. When we process the result of the authentication process we simply present that VC. The result of that is, again, authenticated or not authenticated.
+
+
+#### Different Game Center users on the same device
+
+What I didn't think of in the original outline above is that different users can log in to Game Center on the same device. Not at the same time, but sequentially. This has some consequences...
+
+First, we need to expand our storage mechanism with an additional hierarchy level, i.e. we need to store game data per user. It's probably best to have a separate folder for each user. Tempting as it is, I don't think we should use the Game Center player ID as the folder name. The Game Center Programming Guide strongly tells us to treat the player ID as an opaque token of unknown length and formatting, but folder names have certain restrictions (e.g. no "/" characters). I would therefore recommend keeping a map somewhere (e.g. `GameCenterModel`) that maps player IDs to folder names. When a new player ID is seen we need a mechanism to determine a folder name for that. A simple mechanism would be to use a pattern like this: "gcplayer-nnn", where "nnn" is a monotonously increasing number.
+
+Second, when the app launches, or comes to the foreground from being in the background, it needs to check whether the currently authenticated Game Center user is the same as the one that was authenticated when the app was last sent to the background. If the current application state includes stuff that is specific to a Game Center user, then we need to discard that stuff. For instance:
+
+- The user currently views a Game Center game. That game must be discarded. TODO: Can we possibly lose data here?
+- The user currently views his list of Game Center games. The app must switch out the list with a list for the new player.
+
+
+#### Access to Game Center games of un-authenticated users
+
+Let's assume we have two Game Center users A and B. User A begins a Game Center game, then logs out of Game Center. Should we allow (read-only) access to user A's Game Center games while A is not logged in? Is the answer different or the same if user B logs in to Game Center?
+
+Points to consider:
+
+- Not allowing access simplifies the application
+- Not allowing access may be tedious for the user: The user has to logout/login again in Game Center if all he wants to do is have a quick review of one of his games.
+- Not allowing access may be a problem if a user forgets his game center password: In that case he would be permanently blocked from ever seeing again his old games.
+
+
+#### ELO rating system
+
+In response to ELO rating question in the section "Open questions" further up: As outlined in [issue #164](https://github.com/herzbube/littlego/issues/164) we clearly need a rating system for two things:
+
+- Match-making (essential)
+- Game Center leaderboards (less important)
+
+Any rating system should be fine as long as we think it is fair. We should choose wisely because I expect it will be difficult to change the system once it has been established and people have invested effort in getting a better rank. But regardless of which system we choose, we can always expect criticism from competitive players - one suit never fits all.
+
+
+#### End-of-game handling
+
+Users agree on a set of game parameters when they start a new game (see UC2). These game parameters include a rule that determines how many consecutive pass moves are required to end the game.
+
+- Option A: Two consecutive pass moves end the game.
+- Option B (aka IGS rule): Three pass moves consecutive pass moves end the game.
+
+
+UC8. End of the game
+
+1. Users take alternate turns as described in UC3, until one of them makes a pass move with which the number of consecutive pass moves required to end the game is reached.
+2. The application does not submit the pass move to Game Center as described in UC3. Instead, the application ends the game and activates scoring mode.
+3. Continue with UC9.
+
+
+#### Determining the score
+
+Add information to the `GameCenterGame` class (see "Design guidelines" section further up) that describes the game score, which stones are dead and which stones are in seki.
+
+UC9. Scoring phase
+
+1. The application automatically activates scoring mode when the game ends (see UC8).
+2. The user who made the last pass move can now prepare a scoring suggestion by marking stones that he thinks are dead or are in seki.
+3. The application continuously updates the score in response to the user's actions.
+4. The user can discard the pass move to take back the move at any time before he has submitted his scoring suggestion.
+  - 4a. The application deactivates scoring mode.
+  - 4b. All information from the scoring suggestion is lost.
+  - 4c. The application reverts the game to in-progress.
+  - 4d. The user must make a different move.
+  - 4e. The use case ends.
+5. The user must submit his pass move along with his scoring suggestion to continue with the use case.
+6. The application updates the .sgf, `GameCenterGame` .plist and `GoGame` .plist
+7. Application submits move and scoring suggestion to Game Center. Data submitted to GameKit consists of .sgf and `GameCenterGame` .plist
+8. Loaded game remains the same. If user does nothing else in the meantime he will be able to continue playing when opponent responds.
+9. Device of opponent receives response
+10. The same sequence of events and actions (described in other use cases) occurs as if a normal move had been played, until the opponent finally has loaded the updated game in front of him.
+11. Opponent sees pass move and scoring suggestion.
+12. Opponent decides between one of the following actions:
+  - 12a. Accept the scoring suggestion. The application submits the final score to Game Center. The use case ends.
+  - 12b. Resume play. Continue with UC10.
+  - 12c. Change the scoring suggestion. The use case continues.
+13. Opponent changes the scoring suggestion by marking different stones as dead or in seki.
+14. Opponent submits the new scoring suggestion to continue with the use case.
+15. The use case continues with step 6.
+
+
+#### Resolving life & death disputes
+
+Users agree on a set of game parameters when they start a new game (see UC2). These game parameters include rules that determine how play is resumed after the game has ended, with the goal to resolve a life & death dispute that arose during the scoring phase.
+
+- Option A (aka IGS rule): If the rule was selected that three consecutive pass moves end the game, this also determines that the game must be resumed by discarding the last pass move, and that play then continues with alternating moves. This is the same end-of-game and dispute resolution mechanics that is also used on IGS (Pandanet).
+- Option B: If the rule was selected that two consecutive pass moves end the game, then players can agree that play must be resumed with _alternating_ moves.
+- Option C: If the rule was selected that two consecutive pass moves end the game, then players can agree that play must be resumed with _non-alternating_ moves.
+
+
+UC10. Resolving life & death disputes
+
+1. User resumes play by doing one of the following:
+  - 1a. If option A is in force: Discard the third pass move. If user is the alternate player it is now his turn.
+  - 1b. If option B is in force: Select the "resume play" game action. If user is the alternate player it is now his turn.
+  - 1c. If option C is in force: Select the "resume play" game action. It is always the user's turn.
+2. If it is user's turn
+  - 2a. User makes a move.
+  - 2b. User submits move.
+  - 2c. Application submits move to Game Center.
+  - 2d. The use case ends.
+3. If it is not user's turn
+  - 3a. User submits game resumption.
+  - 3b. Application submits game resumption to Game Center.
+  - 3c. The use case ends.
+
+
+#### Ending the game with 4 pass moves
+
+Users agree on a set of game parameters when they start a new game (see UC2). These game parameters include a rule that specifies what happens if 4 consecutive pass moves are made:
+
+- Option A: Nothing special happens.
+- Option B: The game ends immediately. All stones on the board are deemed alive.
+
+Option B is borrowed from the AGA rules. It is available only if the rule was selected that two consecutive pass moves end the game. The option lets players end a game "semi-gracefully", i.e. without forcing them to accept a specific scoring suggestion that they do not agree with.
+
+
+#### Player not responding
+
+Although it's not considered to be nice, a Player is always free to walk away from a game, leaving it unfinished. This can be resolved by giving the remaining player the option, after a certain amount of time, to ask for the game to be recorded as forfeited.
+
+To keep this fair, players must agree when they start a new game (see UC2) how much time must elapse before the forfeit option becomes available.
+
+Open question: How should we score a forfeited game in the leaderboards? As resignation? Or somehow differently?
+
+
+#### Infinite loop of scoring suggestion exchanges
+
+Another annyoing situation may arise if players cannot agree on a score, but neither player wants to resume play. To prevent this from becoming an infinite loop of scoring suggestion exchanges, we need to establish a "loop break condition".
+
+I suggest that the condition is a maximum number of scoring suggestion exchanges. To keep things simple we could prescribe a fixed maximum, or we could let players agree on the maximum when they start the game (yet another game parameter, see UC2).
+
+When the loop break condition is reached, I suggest that the behaviour is as if the "4 pass moves end the game" rule had taken effect, i.e. the game ends immediately, with all stones on the board deemed alive. This makes sense, IMO, because players are at the same impasse.
+
+
+#### Infinite game due to stubborn player
+
+A stubborn player may keep on playing instead of resigning or ending the game by passing. In the mild form the game becomes agonizingly prolongued for the other player, but eventually ends. In the virulent form the game never ends because the stubborn player keeps on playing indefinitely.
+
+If the stubborn player is on the winning side, he is probably trying to maximize his score. Whatever his motives are, the losing player can simply resign to resolve the situation.
+
+If the stubborn player is on the losing side, he might be trying to win despite all odds, or he might simply be a troll. To resolve this situation _fairly_ we would have to provide the winning player with an option to end the game, and still make sure that the game is recorded either as a win, or at least not recorded at all. Unfortunately such an option probably can't be implemented at all:
+
+- Obviously, the option would have to be usable only by the player who is winning, otherwise the losing player might use it to back out of the game, or completely warp the result. Since the app is unable to reliably determine the score on its own, it is also impossible to provide the option to the winning player only.
+- In addition, the option has the potential for being exploited: Someone who temporarily has the upper hand might use the option to end the game in his favor.
+
+The question is: How do other online Go playing communities solve this problem? In a moderated environment it might be possible to flag/ban a troll, but we don't have such an environment.
+
+
+#### More open questions
+
+- Do we want to allow nigiri (randomly chosen player plays black) in even games?
+- How do we handle resuming a Game Center game on a different device?
+- Adding the "gamekit" capability in `Info.plist` indicates that the app _requires_ Game Center to run. Is this the right approach? Strictly speaking, the app is perfectly capable of running without Game Center, so if we make Game Center a requirement we unnecessarily limit the app to devices that have Game Center support. It is technically feasible to weakly link against the Game Kit framework, and to test for its presence at runtime. The [SDK Compatibility Guide](https://developer.apple.com/library/ios/documentation/DeveloperTools/Conceptual/cross_development/Introduction/Introduction.html) describes how this can be done.
+- Do we use the various UI screens provided by Game Center (e.g. the login screen) or do we design our own?
+- Do we use custom Game Center sounds (esp. the one for invitation)?
+- Do we need to make decisions about "Game Groups" in advance, or is it safe to wait and create groups later on, e.g. when a new version has an incompatible change? See the [Game Center Configuration Guide for iTunes Connect](https://developer.apple.com/library/ios/documentation/LanguagesUtilities/Conceptual/iTunesConnectGameCenter_Guide/Groups/Groups.html).
